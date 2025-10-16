@@ -1,0 +1,89 @@
+Create a new module named `whale_tracker.py` inside the Joynes project and integrate it with the existing `ai_trading_brain.py`.
+
+High-level goal:
+Monitor large on-chain transfers ("whale moves") and exchange inflows/outflows for major assets (BTC, ETH, USDT, BNB...), store events, and feed them to the AI engine to adjust trade signals and confidence.
+
+Tasks & implementation details:
+
+1. Dependencies:
+   - requests, websocket-client (if needed), pandas, sqlalchemy (or sqlite3), python-dotenv
+   - Add any new libs to requirements.txt
+
+2. Configuration:
+   - Create `config.py` or use existing config and add:
+     - WHALE_ALERT_API_KEY (or keys for alternative services)
+     - ETHERSCAN_API_KEY (optional)
+     - WHALE_THRESHOLD_USD = 500000  # default threshold (adjustable)
+     - POLL_INTERVAL_SEC = 30
+     - TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (for alerts)
+   - Ensure secrets read from environment variables (.env) and not hard-coded.
+
+3. Data sources & methods:
+   - Primary: Whale Alert API (or equivalent) — poll its endpoint for large transfers.
+   - Secondary: Etherscan / Blockchair / blockchain explorers to verify tx details and on-chain addresses (for assets not covered by Whale Alert).
+   - Tertiary: Use exchange deposit/withdrawal monitoring (if available via exchange APIs or public mempools) to detect large inflows to exchanges.
+   - Implement both:
+     - Real-time websocket listener if provider supports it.
+     - Polling fallback every POLL_INTERVAL_SEC.
+
+4. Event detection logic:
+   - For each fetched transfer/event, compute USD value (use latest price from ai_trading_brain or Binance API).
+   - If USD value >= WHALE_THRESHOLD_USD OR asset amount >= asset-specific threshold (e.g., >= 100 BTC), classify as "whale_event".
+   - Determine direction:
+     - TO_EXCHANGE (likely selling pressure)
+     - FROM_EXCHANGE (likely accumulation / buy pressure)
+     - TRANSFER (between wallets)
+   - Deduplicate events by tx_hash to avoid repeats.
+
+5. Persistence:
+   - Create a local SQLite DB (use SQLAlchemy or sqlite3) with table `whale_events` fields:
+     - id, timestamp, tx_hash, asset, amount, usd_value, from_addr, to_addr, event_type, source (whale_alert/etherscan), raw_payload (JSON)
+   - Index on tx_hash and timestamp.
+
+6. Integration with AI engine:
+   - Expose function `whale_tracker.start_monitor(ai_notify_callback)` that:
+     - Starts polling/listening in background thread (or async loop).
+     - On new whale_event, calls `ai_notify_callback(event_dict)` in `ai_trading_brain.py`.
+   - In `ai_trading_brain.py`, implement `def handle_whale_event(event):`
+     - Increase/decrease model confidence or apply weight adjustments:
+       - TO_EXCHANGE -> increase SELL bias for that asset (for a time window, e.g., next 60-120 minutes)
+       - FROM_EXCHANGE -> increase BUY bias
+       - Large transfer between cold wallets -> neutral but log
+     - Log the action taken and reason for auditability.
+
+7. Alerts & UI:
+   - Send Telegram message when whale_event detected (template includes asset, usd_value, type, time, link to tx).
+   - Push event to web dashboard (Flask) via server-sent events / websocket so popup appears for user.
+   - Store a short human summary for display (e.g., "Large BTC inflow to Binance: 150 BTC (~$7.5M) — raising SELL bias by 12% for 2 hours").
+
+8. Backtesting & scoring:
+   - Implement a script `whale_tracker/backtest_whale_effects.py` that:
+     - Reads historical whale events (if API allows backfill) and compares subsequent price movement statistics to quantify historical impact.
+     - Produce simple metrics: avg price change 1h/4h/24h after TO_EXCHANGE vs FROM_EXCHANGE.
+   - Use those metrics to tune weight adjustments in `ai_trading_brain`.
+
+9. Safety & rate-limits:
+   - Respect API rate limits: implement exponential backoff and retry.
+   - Handle missing/invalid keys gracefully and log warnings.
+
+10. Tests & examples:
+   - Add unit test or simple runner `run_whale_tracker_demo.py` which:
+     - Loads config with a small threshold to simulate events,
+     - Starts whale tracker and prints events to console,
+     - Calls a dummy `ai_notify_callback` that prints suggested adjustments.
+
+11. Documentation:
+   - Add README section describing how to obtain Whale Alert / Etherscan keys, where to set thresholds, and how to enable/disable the tracker.
+
+Deliverables after execution:
+- `whale_tracker.py` module with polling/listening, dedupe, persistence and ai callback.
+- DB schema and example data insertion.
+- Integration stub added to `ai_trading_brain.py` showing `handle_whale_event(event)` and how it adjusts signal confidence.
+- Flask endpoint or websocket hook to stream whale events to the dashboard.
+- `requirements.txt` updated and short README instructions.
+
+Notes:
+- Make thresholds configurable per-asset.
+- Make the tracker pluggable so we can later add more sources (on-chain mempool, exchange websockets).
+- Prioritize BTC and ETH first, then expan.
+
